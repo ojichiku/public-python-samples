@@ -148,6 +148,17 @@ cd dist/password_gen.dist
 passgen.exe -l 20 -k digits lower upper symbols -n 3
 ```
 
+## Windows配布用のZIPを作成する
+反映済みの配布物は [Windows用ZIPをダウンロード](https://raw.githubusercontent.com/ojichiku/public-python-samples/main/samples/password-generator-cli/release/PasswordGeneratorCLI.zip) から取得できます。
+
+このディレクトリで次のコマンドを実行します。
+
+```powershell
+uv run --locked python scripts/build_release.py --clean
+```
+
+`release/PasswordGeneratorCLI.zip` を展開し、`PasswordGeneratorCLI/app/passgen.exe` をコマンドプロンプトで実行します。配布スクリプトはPyInstallerのonefile形式でビルドし、使い方とライセンスを同梱します。
+
 ## 配布時の最小ポイント
 
 * onedir → フォルダごと ZIP にして配布

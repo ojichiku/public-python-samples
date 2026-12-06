@@ -4,7 +4,10 @@ import argparse
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
+
+from PyInstaller.archive.readers import CArchiveReader
 
 
 def _run(cmd: list[str], *, cwd: Path) -> None:
@@ -12,19 +15,9 @@ def _run(cmd: list[str], *, cwd: Path) -> None:
     subprocess.run(cmd, check=True, cwd=cwd)
 
 
-def _find_dist_dir(dist_root: Path) -> Path:
-    candidates = [p for p in dist_root.glob("*.dist") if p.is_dir()]
-    if not candidates:
-        raise SystemExit(f"[ERROR] distフォルダが見つかりません: {dist_root}")
-    if len(candidates) > 1:
-        names = ", ".join(p.name for p in candidates)
-        raise SystemExit(f"[ERROR] distフォルダが複数あります: {names}")
-    return candidates[0]
-
-
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
-        description="Nuitka onedirビルドと配布用ZIP作成を行います。",
+        description="PyInstaller onefileビルドと配布用ZIP作成を行います。",
     )
     parser.add_argument(
         "--app-name",
@@ -39,7 +32,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--skip-build",
         action="store_true",
-        help="Nuitkaビルドをスキップする",
+        help="dist にある既存の Windows onefile EXE を使用する",
     )
     parser.add_argument(
         "--clean",
@@ -53,52 +46,66 @@ def main(argv: list[str] | None = None) -> None:
     dist_root = repo_root / "dist"
     output_root = repo_root / "release"
     release_dir = output_root / args.app_name
-    app_dir = release_dir / "app"
+    if Path(args.app_name).name != args.app_name or args.app_name.rstrip(
+        " ."
+    ).casefold() in ("", "licenses", "readme.txt"):
+        parser.error("--app-name にはフォルダ名を指定してください")
+    if (
+        Path(args.exe_name).name != args.exe_name
+        or Path(args.exe_name).suffix.lower() != ".exe"
+    ):
+        parser.error("--exe-name には .exe で終わるファイル名を指定してください")
+    if release_dir.exists() and not args.clean:
+        raise SystemExit(f"[ERROR] 出力先が既に存在します: {release_dir}")
 
-    if release_dir.exists():
-        if args.clean:
-            shutil.rmtree(release_dir)
-        else:
-            raise SystemExit(f"[ERROR] 出力先が既に存在します: {release_dir}")
-
-    output_root.mkdir(parents=True, exist_ok=True)
-    release_dir.mkdir(parents=True, exist_ok=True)
-
+    exe = dist_root / args.exe_name
     if not args.skip_build:
-        cmd = [
-            sys.executable,
-            "-m",
-            "nuitka",
-            "--standalone",
-            f"--output-dir={dist_root}",
-            f"--output-filename={args.exe_name}",
-            str(entry),
-        ]
-        _run(cmd, cwd=repo_root)
+        if sys.platform != "win32":
+            parser.error("Windows 配布用の EXE は Windows 上でビルドしてください")
+        _run(
+            [
+                sys.executable,
+                "-m",
+                "PyInstaller",
+                "--onefile",
+                "--console",
+                "--noconfirm",
+                "--clean",
+                "--name",
+                exe.stem,
+                "--distpath",
+                str(dist_root),
+                str(entry),
+            ],
+            cwd=repo_root,
+        )
 
-    dist_dir = _find_dist_dir(dist_root)
-    shutil.copytree(dist_dir, app_dir)
+    if not exe.is_file():
+        raise SystemExit(f"[ERROR] EXE がありません: {exe}")
+    with exe.open("rb") as source:
+        if source.read(2) != b"MZ":
+            raise SystemExit(f"[ERROR] Windows EXE ではありません: {exe}")
+    archive = CArchiveReader(str(exe))
+    if not any(
+        name.lower().startswith("python") and name.lower().endswith(".dll")
+        for name in archive.toc
+    ):
+        raise SystemExit(f"[ERROR] Python DLL を内包した onefile EXE が必要です: {exe}")
 
-    readme_src = output_root / "README.txt"
-    if not readme_src.exists():
-        raise SystemExit(f"[ERROR] README.txtがありません: {readme_src}")
-    shutil.copy2(readme_src, release_dir / "README.txt")
-
-    licenses_dir = output_root / "LICENSES"
-    if not licenses_dir.exists():
-        raise SystemExit(f"[ERROR] LICENSESがありません: {licenses_dir}")
-    shutil.copytree(licenses_dir, release_dir / "LICENSES")
-
-    zip_base = output_root / args.app_name
-    zip_path = zip_base.with_suffix(".zip")
-    if zip_path.exists():
-        zip_path.unlink()
-    shutil.make_archive(
-        str(zip_base),
-        "zip",
-        root_dir=output_root,
-        base_dir=args.app_name,
-    )
+    zip_path = output_root / f"{args.app_name}.zip"
+    with tempfile.TemporaryDirectory(dir=output_root) as staging:
+        package = Path(staging) / args.app_name
+        app_dir = package / "app"
+        app_dir.mkdir(parents=True)
+        shutil.copy2(exe, app_dir / exe.name)
+        shutil.copy2(output_root / "README.txt", package)
+        shutil.copy2(repo_root.parents[1] / "LICENSE", package)
+        shutil.copytree(output_root / "LICENSES", package / "LICENSES")
+        new_zip = shutil.make_archive(str(package), "zip", staging, args.app_name)
+        if release_dir.exists():
+            shutil.rmtree(release_dir)
+        package.rename(release_dir)
+        Path(new_zip).replace(zip_path)
     print(f"[OK] ZIP作成: {zip_path}")
     print(f"[OK] リリース出力: {release_dir}")
 
